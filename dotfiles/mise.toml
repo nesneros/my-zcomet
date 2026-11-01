@@ -6,6 +6,7 @@ go = "latest"
 rust = "latest"
 "cargo:nushell/nufmt" = "latest"
 "cargo:FMotalleb/nu_plugin_port_extension" = "latest"
+atuin = "18.24.4"
 
 
 [settings]
