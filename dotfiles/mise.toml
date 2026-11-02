@@ -6,6 +6,8 @@ go = "latest"
 rust = "latest"
 "cargo:nushell/nufmt" = "latest"
 "cargo:FMotalleb/nu_plugin_port_extension" = "latest"
+"cargo:yybit/nu_plugin_compress" = "latest"
+"cargo:nu_plugin_skim" = "latest"
 
 
 [settings]
