@@ -155,6 +155,21 @@ if (( list )); then
     exit 0
 fi
 
+# Hold this until exit so a second shell cannot select the same due jobs
+# while this one is still prompting or running them. -t 0 skips instead of waiting.
+# Separate file from the state-write lock: closing that fd would drop this one on macOS.
+# zsystem flock does not create its target, and a busy lock reports an error on stderr.
+zmodload zsh/system || { print -ru2 -- "cron-check: zsh/system required"; exit 2 }
+typeset -g _CRON_LOCK_FD
+local run_lock="${state_file}.run.lock"
+[[ -e $run_lock ]] || : >> "$run_lock" || {
+    print -ru2 -- "cron-check: could not create $run_lock"
+    exit 2
+}
+if ! zsystem flock -t 0 -f _CRON_LOCK_FD "$run_lock" 2>/dev/null; then
+    exit 0
+fi
+
 local -a due_cmds due_keys due_ago due_no_prompt
 local job interval_spec cmd key interval_secs last_run
 
