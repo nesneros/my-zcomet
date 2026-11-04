@@ -13,8 +13,6 @@ zparseopts -D -E -remove=remove s:=summaryArg j:=jiraArg p:=projectArg t:=typeAr
 [[ -n "$typeArg" ]] && type=${typeArg[2]}
 
 [[ -z "$type" ]] && type=fix
-[[ -z "$project" ]] && project=$JIRA_PROJECT
-[[ -z "$project" ]] && echo "Missing project" && exit 1
 
 if [[ "$jira" == "select" ]] ; then 
     jira=$(jira --project "$JIRA_PROJECT" issue list -a$(jira me) --order-by rank -s~done | fzf --tac | awk "{ print \$2 }" )
@@ -87,7 +85,7 @@ setup() {
 
     if [ -n "$summary" ]; then
         ask
-        jira=$(create_jira_task)
+        jira=$(create_jira_task) || exit 1
         echo "  created Jira task: $jira"
     fi
 
@@ -145,6 +143,12 @@ remove() {
 }
 
 create_jira_task() {
+    [[ -z "$project" ]] && project=$JIRA_PROJECT
+    if [[ -z "$project" ]]; then
+        echo "Missing project" >&2
+        return 1
+    fi
+
     jiraType="Task"
     # For fix create jira bug
     if [[ $type == "fix" ]]; then
