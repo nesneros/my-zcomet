@@ -57,13 +57,16 @@ if [[ -n "$remove" ]] ; then
  [[ -n "$summary" ]] && usage && exit 1
 fi
 
-# It $name is a direcotory then use that as the worktree
+# If $name is a directory then use that as the worktree, resolving the repo
+# from it so the command works from outside a git checkout.
 if [[ -d $name ]]; then
-    name=$(basename $name)
+    dir=$(cd "$name" && pwd)
+    gitRepo=$(git-main-repo "$dir")
+    name=$(basename "$dir")
+else
+    gitRepo=$(git-main-repo)
+    dir="$(dirname "$gitRepo")/wt/$name"
 fi
-
-gitRepo=$(git-main-repo)
-dir="$(dirname "$gitRepo")/wt/$name"
 
 ask() {
     echo -n "Continue? [y/N] "
@@ -95,8 +98,8 @@ setup() {
     fi
     ask
 
-    git fetch "$remote" "$baseCommit"
-    git worktree add --no-track -b "$name" "$dir" "${remote}/${baseCommit}"
+    git -C "$gitRepo" fetch "$remote" "$baseCommit"
+    git -C "$gitRepo" worktree add --no-track -b "$name" "$dir" "${remote}/${baseCommit}"
     if [[ -n "$jira" ]]; then
         git -C "$dir" cc-define "$type" "$jira"
         echo "Commit prefix: '$(git -C $dir cc-prefix)'"
@@ -128,16 +131,16 @@ remove() {
     # git config --local --unset branch.$branch.msgPrefix ||:
 
     # Remove worktree
-    git worktree remove --force "$dir"
+    git -C "$gitRepo" worktree remove --force "$dir"
     # Delete local branch
-    git branch -D "$branch"
+    git -C "$gitRepo" branch -D "$branch"
 
-    if git ls-remote --exit-code "$remote" "$branch" >/dev/null ; then
+    if git -C "$gitRepo" ls-remote --exit-code "$remote" "$branch" >/dev/null ; then
         # Delete remote branch
         echo -n "Delete remote ($remote) branch $branch ? [y/N] "
         read -r answer
         if [[ $answer == "y" ]]; then
-            git push "$remote" --delete "$branch" 
+            git -C "$gitRepo" push "$remote" --delete "$branch"
         fi
     fi
 }
