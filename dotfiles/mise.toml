@@ -1,14 +1,13 @@
 [tools]
-carapace = "v1.8.1"
+carapace = "v1.8.2"
 go = "latest"
 "go:github.com/maruel/panicparse/v2" = "latest"
 "github:nesneros/compleo" = "v0.0.5"
 rust = "latest"
 "cargo:nushell/nufmt" = "latest"
-"cargo:FMotalleb/nu_plugin_port_extension" = "latest"
 "cargo:yybit/nu_plugin_compress" = "latest"
 "cargo:nu_plugin_skim" = "latest"
-atuin = "18.24.4"
+atuin = "18.24.8"
 
 
 [settings]
