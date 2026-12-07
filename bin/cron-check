@@ -1,22 +1,37 @@
 #!/usr/bin/env zsh
 
-usage="Usage: cron-check [-f|--force] [-l|--list] [-h|--help] [file ...]
-  Each file is sourced and may register jobs with:
-    cronjob <interval> <command> [condition]
-  Intervals: 12h, 7d  (h=hours, d=days). A trailing ! (e.g. 4h!) runs that job
-  with no prompt when it is due.
-  Condition is eval'd at registration; job is skipped if it fails.
-  If no files are given, uses dotfiles/cron and dotfiles/cron.local (if present).
-  -f, --force  Offer all jobs, ignoring the schedule.
-  -l, --list   List jobs with last and next run times, then exit.
-  -h, --help   Show this help.
-
-Exit codes: 0 = ran jobs or nothing due, 1 = user declined, 2 = bad usage"
+emulate -L zsh
+set -euo pipefail
 
 zmodload zsh/datetime  # provides EPOCHSECONDS
 
+eval "$(compleo up <<'SPEC'
+description: >-
+  Source cron files and run due jobs. Each file may register jobs with
+  "cronjob <interval> <command> [condition]". Intervals look like 12h or 7d
+  (h=hours, d=days). A trailing ! (for example 4h!) runs that job with no
+  prompt when it is due. The condition is eval'd at registration; the job
+  is skipped if it fails.
+
+  If no files are given, uses dotfiles/cron and dotfiles/cron.local when
+  that file is present.
+
+  Exit codes: 0 ran jobs or nothing is due, 1 the user declined, 2 bad usage.
+flags:
+  "-f, --force": {description: "offer all jobs, ignoring the schedule"}
+  "-l, --list": {description: "list jobs with last and next run times, then exit"}
+positionals:
+  - name: files
+    description: cron files to source; omit to use the default cron files
+    variadic: true
+    completion: ["$files"]
+SPEC
+)"
+
 # Load autoloaded functions (e.g. my-zcomet-upgrade) from the parent shell's environment
-[[ -n $MY_ZCOMET ]] && autoload -Uz $MY_ZCOMET/autoloads/*
+if [[ -n ${MY_ZCOMET:-} ]]; then
+    autoload -Uz $MY_ZCOMET/autoloads/*
+fi
 
 _cron-parse-interval() {
     local spec=$1
@@ -38,7 +53,8 @@ _cron-get-last-run() {
     local key=$1
     [[ -f $state_file ]] || { echo 0; return }
     local line ts
-    line=$(grep "^${key}=" "$state_file" 2>/dev/null | tail -n1)
+    # grep misses are normal; pipefail would otherwise abort the script.
+    line=$(grep "^${key}=" "$state_file" 2>/dev/null | tail -n1 || true)
     ts="${line#*=}"
     [[ $ts == <-> ]] && echo "$ts" || echo 0
 }
@@ -50,7 +66,9 @@ _cron-set-last-run() {
     local fd
 
     zmodload zsh/system 2>/dev/null
-    (( $+builtins[zsystem] )) && zsystem flock -f fd "$lock" 2>/dev/null
+    if (( $+builtins[zsystem] )); then
+        zsystem flock -f fd "$lock" 2>/dev/null || true
+    fi
 
     if [[ -f $state_file ]]; then
         grep -v "^${key}=" "$state_file" > "$tmp" 2>/dev/null || true
@@ -58,7 +76,9 @@ _cron-set-last-run() {
     echo "${key}=${ts}" >> "$tmp"
     mv "$tmp" "$state_file"
 
-    [[ -n $fd ]] && exec {fd}>&-
+    if [[ -n $fd ]]; then
+        exec {fd}>&-
+    fi
 }
 
 _cron-key() {
@@ -94,20 +114,13 @@ cronjob() {
 # --- Main ---
 
 local force=0 list=0
+[[ $compleo[force] == true ]] && force=1
+[[ $compleo[list] == true ]] && list=1
 local -a source_files
-while (( $# )); do
-    case $1 in
-        -f|--force) force=1; shift ;;
-        -l|--list) list=1; shift ;;
-        -h|--help) print -r -- "$usage"; exit 0 ;;
-        --) shift; source_files+=("$@"); break ;;
-        -*) print -ru2 -- "Unknown option: $1"; exit 2 ;;
-        *) source_files+=("$1"); shift ;;
-    esac
-done
+source_files=("${compleo_files[@]}")
 
 if (( ${#source_files} == 0 )); then
-    [[ -n $MY_ZCOMET ]] || { print -ru2 -- "MY_ZCOMET is not set"; exit 2 }
+    [[ -n ${MY_ZCOMET:-} ]] || { print -ru2 -- "MY_ZCOMET is not set"; exit 2 }
     source_files=("$MY_ZCOMET/dotfiles/cron")
     [[ -f "$MY_ZCOMET/dotfiles/cron.local" ]] && source_files+=("$MY_ZCOMET/dotfiles/cron.local")
 fi
@@ -155,22 +168,7 @@ if (( list )); then
     exit 0
 fi
 
-# Hold this until exit so a second shell cannot select the same due jobs
-# while this one is still prompting or running them. -t 0 skips instead of waiting.
-# Separate file from the state-write lock: closing that fd would drop this one on macOS.
-# zsystem flock does not create its target, and a busy lock reports an error on stderr.
-zmodload zsh/system || { print -ru2 -- "cron-check: zsh/system required"; exit 2 }
-typeset -g _CRON_LOCK_FD
-local run_lock="${state_file}.run.lock"
-[[ -e $run_lock ]] || : >> "$run_lock" || {
-    print -ru2 -- "cron-check: could not create $run_lock"
-    exit 2
-}
-if ! zsystem flock -t 0 -f _CRON_LOCK_FD "$run_lock" 2>/dev/null; then
-    exit 0
-fi
-
-local -a due_cmds due_keys due_ago due_no_prompt
+local -a due_cmds due_keys due_ago due_no_prompt due_last
 local job interval_spec cmd key interval_secs last_run
 
 for job in "$_CRON_JOBS[@]"; do
@@ -187,6 +185,7 @@ for job in "$_CRON_JOBS[@]"; do
     if (( force )) || [[ $last_run -eq 0 ]] || (( EPOCHSECONDS - last_run >= interval_secs )); then
         due_cmds+=("$cmd")
         due_keys+=("$key")
+        due_last+=("$last_run")
         due_ago+=("$( [[ $last_run -eq 0 ]] && echo never || _cron-human-ago $last_run )")
         if [[ $interval_spec == *'!' ]]; then
             due_no_prompt+=(1)
@@ -196,7 +195,9 @@ for job in "$_CRON_JOBS[@]"; do
     fi
 done
 
-[[ ${#due_cmds} -eq 0 ]] && exit 0
+if (( ${#due_cmds} == 0 )); then
+    exit 0
+fi
 
 local -a prompt_is auto_is
 local i
@@ -229,15 +230,36 @@ if (( ${#prompt_is} )); then
     fi
     echo
 
-    local answer
-    read -r "answer?Run all now? [Y/n] "
+    local answer=
+    read -r "answer?Run all now? [Y/n] " || true
     [[ $answer != [nN]* ]] && run_prompt=1
 fi
 
 if (( ${#auto_is} || run_prompt )); then
+    # Hold the run lock only while jobs actually run, never while waiting at the
+    # prompt. An unanswered prompt used to hold it forever, silently disabling
+    # cron in every other shell (zsystem flock -t 0 would just give up).
+    # Separate file from the state-write lock: closing that fd would drop this one on macOS.
+    # zsystem flock does not create its target, and a busy lock reports an error on stderr.
+    zmodload zsh/system || { print -ru2 -- "cron-check: zsh/system required"; exit 2 }
+    typeset -g _CRON_LOCK_FD
+    local run_lock="${state_file}.run.lock"
+    [[ -e $run_lock ]] || : >> "$run_lock" || {
+        print -ru2 -- "cron-check: could not create $run_lock"
+        exit 2
+    }
+    if ! zsystem flock -t 0 -f _CRON_LOCK_FD "$run_lock" 2>/dev/null; then
+        (( force )) && print -ru2 -- "cron-check: another run is in progress, try again"
+        exit 0
+    fi
     echo
     for (( i = 1; i <= ${#due_cmds}; i++ )); do
         (( due_no_prompt[i] || run_prompt )) || continue
+        # Another shell may have run this job while we were prompting; skip it
+        # unless --force asked for it explicitly.
+        if (( ! force )) && [[ $(_cron-get-last-run "${due_keys[$i]}") != ${due_last[$i]} ]]; then
+            continue
+        fi
         print -P "%F{yellow}[cron]%f Running: ${due_cmds[$i]}"
         if eval "${due_cmds[$i]}"; then
             _cron-set-last-run "${due_keys[$i]}" $EPOCHSECONDS
